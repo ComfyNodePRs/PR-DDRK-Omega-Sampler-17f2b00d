@@ -1,5 +1,54 @@
 # Changelog
 
+## 1.11.1 — 2026-09-30
+
+The image A/B of 1.10.0-1.11.0. Until now HC3, `ddrk_model_beta` and the
+fixed `sigma_adapt` controller were measured only on the exact-solution
+bench; here they ran on real generations. Bench: same prompt, seed and
+resolution for every variant, RMSE to a reference of the same seed (Flow
+Matching: HC2 at 4x the steps; EDM: RK4, 4x the calls), seeds 5050 and
+505050 as in 1.9.0, RTX 2070 8 GB. Checkpoints: MolKeunMix Anima (FM, 25
+steps, CFG 4), RedCraft Krea 2 (FM, distilled, 12 steps, CFG 1), One
+Obsession (Illustrious, EDM, 20 steps, CFG 5), Jib Mix Qwen Image (14
+steps, CFG 1, one seed, no reference). Sheets and every number:
+`abresult/` (`results.csv`).
+
+### Measured
+
+- **`ddrk_model_beta` at CFG 4 is closer on both seeds:** Anima 0.075 /
+  0.091 against 0.114 / 0.202 with the model's plain schedule; hands,
+  fabric and small objects follow the reference. At CFG 1 (Krea 2) a tie,
+  0.187 / 0.103 against 0.205 / 0.085, as the bench predicted.
+- **`sigma_adapt = 0.10` loses on both seeds:** Anima 0.193 / 0.304 against
+  0.114 / 0.202 without it - washed out on one seed, the dress colour and
+  the composition drift on the other. The exact problem had it 0-22% worse.
+- **HC3 on EDM, 20 calls:** 0.099 / 0.167 against Euler 0.140 / 0.172,
+  Heun at 10 steps 0.167 / 0.190, DPM++ 2M Karras 0.122 / 0.166 and HC2
+  0.122 / 0.165. Heun at 40 calls: 0.099 / 0.158.
+- **HC3 on FM ties with HC2 and DPM++ 2M:** Anima 0.114 / 0.202 against
+  0.118 / 0.183 and 0.116 / 0.194; Krea 2 0.205 / 0.085 against HC2
+  0.203 / 0.071. The claim "most accurate on FM at CFG 4" stays analytic.
+- **`sharpness = 0.12` does not change RMSE** (0.119 / 0.206) and raises edge
+  contrast from 0.92x / 0.74x to 1.14x / 0.93x of the reference.
+- **The second pass adds detail** on Anima too (mean gradient 1.05x of the
+  reference against 0.96x), at +65% time.
+
+### Changed (sampler output changes)
+
+- Lite and Auto: `ddrk_model_beta` on Flow Matching when CFG >= 1.5
+  (`_BETA_FROM_CFG`); below that, and on EDM and video, unchanged.
+- Lite: `sigma_adapt` is 0 on every level. `fast` and `balanced` are the
+  same on Flow Matching now; the steps widget is the speed control.
+- Lite `fast` on EDM: HC3 instead of Euler, the same one call per step.
+- Tests: Lite is compared with the Unified node bit-exactly at CFG 1 and
+  CFG 4 (182 tests).
+
+### Not measured
+
+`hc2_free_corrector` on its own, `hc2_space = flow`, SDE, SABER, the Auto
+node end to end, video. Flux.2 Klein dropped out of the plan: its INT8
+Qwen3-8B text encoder loads as float32 (~32 GB) and generation took hours.
+
 ## 1.11.0 — 2026-09-24
 
 A usability and integrator release. Nothing here has been run on a GPU:

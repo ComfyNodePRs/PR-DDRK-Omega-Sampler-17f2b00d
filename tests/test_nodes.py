@@ -107,16 +107,18 @@ def test_second_pass_keeps_the_inpaint_mask(S):
     assert torch.allclose(out, expected, atol=1e-5)
 
 
+@pytest.mark.parametrize("cfg", [1.0, 4.0], ids=["cfg1", "cfg4"])
 @pytest.mark.parametrize("flow", [False, True], ids=["EDM", "FM"])
-def test_lite_is_exactly_the_unified_node(S, flow):
+def test_lite_is_exactly_the_unified_node(S, flow, cfg):
     for quality, character in itertools.product(("fast", "balanced", "best"),
                                                 ("neutral", "sharp", "smooth")):
         with contextlib.redirect_stdout(io.StringIO()):
             lite = S.DDRKOmegaLiteKSamplerNode().sample_lite(
-                FakePatcher(flow, SHAPE), [], [], _latent(), 11, 10, 1.0,
+                FakePatcher(flow, SHAPE), [], [], _latent(), 11, 10, cfg,
                 quality, character)[0]["samples"]
-        p = S._lite_sampler_params(not flow, quality, character, steps=10)
-        full = _unified(S, FakePatcher(flow, SHAPE), _latent(),
+        p = S._lite_sampler_params(not flow, quality, character, steps=10, cfg=cfg)
+        full = _unified(S, FakePatcher(flow, SHAPE), _latent(), cfg=cfg,
+                        scheduler_type=p["scheduler"],
                         integrator=p["integrator"], sharpness=p["sharpness"],
                         saber_fusion=p["saber_fusion"], sigma_adapt=p["sigma_adapt"],
                         hc2_max_order=p.get("hc2_max_order", 2),
@@ -124,6 +126,21 @@ def test_lite_is_exactly_the_unified_node(S, flow):
                         refine_denoise=p.get("refine_denoise", 0.35),
                         refine_steps=p.get("refine_steps", 5))["samples"]
         assert torch.equal(lite, full), (quality, character)
+
+
+def test_lite_mapping_follows_the_image_ab(S):
+    """1.11.1: no sigma_adapt on FM, beta schedule at CFG > 1.5, HC3 for EDM
+    "fast" - each backed by the image A/B in abresult/."""
+    for quality in ("fast", "balanced", "best"):
+        fm = S._lite_sampler_params(False, quality, "neutral", steps=20, cfg=4.0)
+        assert fm["sigma_adapt"] == 0.0 and fm["scheduler"] == "ddrk_model_beta"
+        assert S._lite_sampler_params(False, quality, "neutral", cfg=1.0)[
+            "scheduler"] == "ddrk_auto"
+        assert S._lite_sampler_params(True, quality, "neutral", cfg=6.0)[
+            "scheduler"] == "ddrk_auto"
+    edm = {q: S._lite_sampler_params(True, q, "neutral")["integrator"]
+           for q in ("fast", "balanced", "best")}
+    assert edm == {"fast": "hc3", "balanced": "heun", "best": "rk4"}
 
 
 def test_lite_rejects_unknown_dials(S):
@@ -231,6 +248,11 @@ def test_auto_quality_levels(S):
     fm = S._auto_settings(FakePatcher(True, SHAPE, model_class="Flux"), torch.zeros(SHAPE),
                           "best", "auto", 0, 0.0)
     assert fm["steps"] == 20 and fm["refine_scale"] > 1.0
+    # Flux runs at CFG 1: the model's schedule. Real CFG: beta (1.11.1).
+    assert fm["scheduler"] == "ddrk_auto"
+    cfg4 = S._auto_settings(FakePatcher(True, SHAPE, model_class="Flux"),
+                            torch.zeros(SHAPE), "balanced", "auto", 0, 4.0)
+    assert cfg4["scheduler"] == "ddrk_model_beta"
     video = S._auto_settings(FakePatcher(True, SHAPE, model_class="Flux"),
                              torch.zeros(1, 16, 3, 8, 8), "best", "auto", 0, 0.0)
     assert "refine_scale" not in video

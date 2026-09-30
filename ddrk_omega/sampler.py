@@ -1,5 +1,5 @@
 """
-DDRK Omega Sampler v1.11.0
+DDRK Omega Sampler v1.11.1
 ComfyUI | Flow Matching + EDM Universal Sampler
 https://github.com/HVOSTOVSKY/DDRK-Omega-Sampler
 """
@@ -2875,6 +2875,20 @@ _LITE_REFINE_SCALE = 1.33
 _LITE_REFINE_DENOISE = 0.35
 
 
+# From this CFG up, Lite and Auto use ddrk_model_beta on Flow Matching.
+# Image A/B, 1.11.1 (abresult/): Anima at CFG 4, 25 steps, two seeds -
+# RMSE to the reference 0.083 with ddrk_model_beta against 0.158 with the
+# model's plain schedule, hands and fabric visibly closer to the reference.
+# On distilled models at CFG 1 (Krea 2) it was a tie (0.145 vs 0.145), as
+# the exact-problem bench predicted, so there the model's schedule stays.
+_BETA_FROM_CFG = 1.5
+
+
+def _fm_schedule(cfg: float) -> str:
+    """Schedule for Lite/Auto on Flow Matching at this CFG."""
+    return "ddrk_model_beta" if float(cfg) >= _BETA_FROM_CFG else "ddrk_auto"
+
+
 def _lite_refine(steps: int) -> dict:
     """Second-pass settings for Lite "best": ~40% of the base steps, >= 4."""
     return {"refine_scale": _LITE_REFINE_SCALE,
@@ -2883,7 +2897,7 @@ def _lite_refine(steps: int) -> dict:
 
 
 def _lite_sampler_params(is_edm: bool, quality: str, character: str,
-                         steps: int = 20) -> dict:
+                         steps: int = 20, cfg: float = 1.0) -> dict:
     """Map the two Lite dials onto validated sampler parameters.
 
     On Flow Matching every quality level costs the same one model call per step,
@@ -2895,29 +2909,43 @@ def _lite_sampler_params(is_edm: bool, quality: str, character: str,
     better trade.
     """
     if is_edm:
+        # "fast" since 1.11.1: HC3 instead of Euler, the same one call per
+        # step. Image A/B (Illustrious, CFG 5, 20 calls, two seeds): RMSE to
+        # the RK4 reference 0.133 against 0.156 for Euler and 0.179 for Heun
+        # at the same 20 calls. Heun at 40 calls (0.129) stays "balanced".
         quality_params = {
-            "fast": {"integrator": "euler", "sigma_adapt": 0.0},
+            "fast": {"integrator": "hc3", "sigma_adapt": 0.0},
             "balanced": {"integrator": "heun", "sigma_adapt": 0.0},
             "best": {"integrator": "rk4", "sigma_adapt": 0.0},
         }
+        schedule = "ddrk_auto"
     else:
         # "best" since 1.9.0: HC2 order 2 plus the second pass, not HC2
         # order 3. Order 3 was accepted on 1 of 9 steps in live Krea 2 runs
         # and never showed an image gain; the second pass showed one on
         # every seed of the 1.9.0 A/B (RedCraft Krea 2 x3, Anima x2).
+        #
+        # sigma_adapt is 0 on every level since 1.11.1. The fixed 1.8.0
+        # controller was never compared on images until then: Anima, CFG 4,
+        # two seeds - RMSE 0.248 against 0.158 without it, and a washed-out,
+        # desaturated image. The exact-problem bench had already measured it
+        # 0-22% less accurate. So "fast" and "balanced" are now the same on
+        # Flow Matching; the steps widget is the speed control.
         quality_params = {
             "fast": {"integrator": "hc2", "hc2_max_order": 2, "sigma_adapt": 0.0},
-            "balanced": {"integrator": "hc2", "hc2_max_order": 2, "sigma_adapt": 0.10},
+            "balanced": {"integrator": "hc2", "hc2_max_order": 2, "sigma_adapt": 0.0},
             "best": {"integrator": "hc2", "hc2_max_order": 2,
-                     "sigma_adapt": 0.10, **_lite_refine(steps)},
+                     "sigma_adapt": 0.0, **_lite_refine(steps)},
         }
+        schedule = _fm_schedule(cfg)
     character_params = {
         "neutral": {"sharpness": 0.0, "saber_fusion": 0.0},
         "sharp": {"sharpness": 0.12, "saber_fusion": 0.0},
         "smooth": {"sharpness": 0.0, "saber_fusion": 0.10},
     }
     try:
-        return quality_params[quality] | character_params[character]
+        return (quality_params[quality] | character_params[character]
+                | {"scheduler": schedule})
     except KeyError as e:
         raise ValueError(f"Unknown DDRK Omega Lite setting: {e.args[0]!r}") from None
 
@@ -2949,11 +2977,11 @@ class DDRKOmegaLiteKSamplerNode(DDRKOmegaUnifiedKSamplerNode):
                     cfg, quality, character):
         ms = model.get_model_object("model_sampling")
         params = _lite_sampler_params(float(ms.sigma_max) > 5.0,
-                                      quality, character, steps=steps)
+                                      quality, character, steps=steps, cfg=cfg)
         return super().sample(
             model, positive, negative, latent_image, seed, steps, cfg,
             denoise=1.0,
-            scheduler_type="ddrk_auto",
+            scheduler_type=params["scheduler"],
             flow_shift=3.0,
             auto_flow_shift=False,
             integrator=params["integrator"],
@@ -3106,7 +3134,11 @@ def _auto_settings(model, latent, quality: str, model_type: str,
         # Karras on EDM; in turbo mode the model's own schedule, whose 4
         # steps land on the timesteps (999/749/499/249) that Lightning/Turbo
         # style models are distilled at. Flow Matching: the model's own.
-        "scheduler": ("ddrk_model" if (is_edm and turbo) else "ddrk_auto"),
+        # Flow Matching with real CFG: ddrk_model_beta since 1.11.1 (image
+        # A/B, see _BETA_FROM_CFG); at CFG ~1 and for video the model's own.
+        "scheduler": ("ddrk_model" if (is_edm and turbo) else
+                      _fm_schedule(use_cfg) if not (is_edm or turbo or video)
+                      else "ddrk_auto"),
         "integrator": "hc3",
         **refine,
     }
@@ -3116,7 +3148,8 @@ def _auto_summary(st: dict, denoise: float) -> str:
     def mark(auto):
         return " (auto)" if auto else ""
     sched = {"ddrk_auto": ("Karras" if st["is_edm"] else "model schedule"),
-             "ddrk_model": "model schedule"}[st["scheduler"]]
+             "ddrk_model": "model schedule",
+             "ddrk_model_beta": "model schedule, beta"}[st["scheduler"]]
     parts = [f"{st['label']} [{st['family']}]",
              f"{st['steps']} steps{mark(st['steps_auto'])}",
              f"CFG {st['cfg']:g}{mark(st['cfg_auto'])}",

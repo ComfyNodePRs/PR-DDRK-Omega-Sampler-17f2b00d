@@ -11,7 +11,7 @@
 [![ComfyUI](https://img.shields.io/badge/ComfyUI-custom%20node-1f6feb?style=flat-square)](https://github.com/comfyanonymous/ComfyUI)
 [![Python](https://img.shields.io/badge/python-3.10%2B-3776ab?style=flat-square&logo=python&logoColor=white)](https://www.python.org/)
 [![License](https://img.shields.io/badge/license-MIT-3fb950?style=flat-square)](LICENSE)
-[![Version](https://img.shields.io/badge/version-1.11.0-8957e5?style=flat-square)](#changelog)
+[![Version](https://img.shields.io/badge/version-1.11.1-8957e5?style=flat-square)](#changelog)
 
 </div>
 
@@ -28,6 +28,8 @@ Version 1.7.0 added **DDRK Omega Lite**, a thin preset-driven wrapper for ordina
 Version 1.10.0 is an audit release. 1.9.0 did not import at all (a stray-line `IndentationError`); 1.10.0 also fixes EDM img2img / hires fix running on the Flow Matching path, `s_churn` and `momentum_beta` numerics, adds an opt-in zero-cost HC2 corrector and a 148-test CPU suite with an exact-solution accuracy bench - see [Checked on an exact problem](#checked-on-an-exact-problem-1100) and [CHANGELOG.md](CHANGELOG.md).
 
 Version 1.11.0 adds **DDRK Omega Auto**, a one-click node that picks steps, CFG, schedule and integrator for the model it is given, and the **HC3 integrator**: third order at one model call per step, and self-damping at high CFG, where every other multistep sampler tested overshoots - see [How it compares](#how-it-compares-1110).
+
+Version 1.11.1 is the image A/B of 1.10-1.11: HC3, `ddrk_model_beta` and the fixed `sigma_adapt` measured on real generations for the first time, on four checkpoints. Three results changed the presets: `ddrk_model_beta` is now the Flow Matching schedule of Lite and Auto whenever CFG is above 1.5, `sigma_adapt` is gone from Lite, and Lite `fast` on EDM is HC3 - see [Measured on images (1.11.1)](#measured-on-images-1111) and the sheets in [`abresult/`](abresult/).
 
 <div align="center">
 
@@ -83,9 +85,50 @@ All nodes live under **sampling → DDRK Omega**.
 
 ---
 
+## Measured on images (1.11.1)
+
+Bench: every variant with the same prompt, seed and resolution, one model per run, each image compared by eye and by RMSE to a reference of the same seed, as in [1.9.0](#measured-on-images-190). The reference on Flow Matching is HC2 at 4x the steps (100 model calls for Anima, 48 for Krea 2), on EDM RK4 at the same steps (4x the calls). Seeds 5050 and 505050, the same as in 1.9.0. ComfyUI's own samplers (DPM++ 2M, DPM++ 2M Karras) ran on the same schedule through the same graph. RTX 2070 8 GB. The sheets and every number are in [`abresult/`](abresult/) (`results.csv`); the bench is the ablation harness of the Elysium project.
+
+Checkpoints: MolKeunMix **Anima** (Flow Matching, 25 steps, CFG 4, 832x1216), RedCraft **Krea 2** (Flow Matching, distilled, 12 steps, CFG 1, 1024x1024), **One Obsession** (Illustrious, EDM, 20 steps, CFG 5, 832x1216) and Jib Mix **Qwen Image** (14 steps, CFG 1, one seed, no reference).
+
+| Claim before 1.11.1 | On images | Verdict |
+|:--|:--|:--|
+| `ddrk_model_beta`: 1.7-4.3x closer on FM (exact problem) | Anima, CFG 4: **0.075 / 0.091** against 0.114 / 0.202 for the model's plain schedule. Krea 2, CFG 1: 0.187 / 0.103 against 0.205 / 0.085 | **Confirmed at CFG > 1**, both seeds; a tie at CFG 1, as the bench predicted. Now the Lite/Auto FM schedule at CFG >= 1.5 |
+| `sigma_adapt = 0.10` (the fixed 1.8.0 controller) | Anima: **0.193 / 0.304** against 0.114 / 0.202 without it; washed out on one seed, the dress changes colour on the other | **Negative.** Removed from Lite |
+| HC3 beats Heun on EDM at equal calls | Illustrious, 20 calls: HC3 **0.099 / 0.167**, Euler 0.140 / 0.172, Heun 10 steps 0.167 / 0.190, DPM++ 2M Karras 0.122 / 0.166 | **Confirmed.** Lite `fast` on EDM is HC3 now. Heun at 40 calls (0.099 / 0.158) stays `balanced` |
+| HC3 is the most accurate on FM at CFG 4 | Anima: HC3 0.114 / 0.202, HC2 0.118 / 0.183, DPM++ 2M 0.116 / 0.194. Krea 2: HC3 0.205 / 0.085, HC2 0.203 / 0.071 | **Not confirmed on images:** a tie with HC2 and DPM++ 2M |
+| FM at CFG 1: all good samplers tie | Krea 2: Euler, HC2, HC3, HC3 + beta within 0.02 of each other on each seed | Confirmed |
+| HC2 shows no advantage on EDM | HC2 0.122 / 0.165 against DPM++ 2M Karras 0.122 / 0.166 | Confirmed |
+| `sharpness = 0.12` | RMSE unchanged (0.119 / 0.206 against 0.114 / 0.202); edge contrast of HC3 0.92x / 0.74x of the reference goes to 1.14x / 0.93x | A look, not an accuracy dial: it gives back the edges the final jump takes away |
+| Second pass adds detail | Anima: detail (mean gradient) 1.05x of the reference against 0.96x; Krea 2: 0.91x against 0.83x; +65% time | Confirmed, with a slightly narrower luminance range on Krea 2 |
+
+**`ddrk_model_beta` at CFG 4: closer to the reference on both seeds.** The brooch, the bow at the waist and the hands follow the reference; with the plain schedule the larger final one-shot jump to sigma 0 averages such details into something else.
+
+<img src="abresult/02_anima_beta_schedule_s5050.jpg" width="100%" alt="model schedule vs ddrk_model_beta">
+
+**`sigma_adapt = 0.10` moves the image furthest from the reference.** It was in Lite `balanced` and `best` since 1.7.0 on the strength of a measurement of the pre-1.8.0, sign-inverted controller. The fixed controller, measured on images for the first time, lost on both seeds.
+
+<img src="abresult/03_anima_sigma_adapt_s505050.jpg" width="100%" alt="sigma_adapt 0.10 vs off">
+
+**HC3 on EDM at equal model calls.** At 20 calls HC3 matched Heun at 40 on seed 5050 and was the closest of the one-call methods on both seeds.
+
+<img src="abresult/04_illustrious_equal_calls_s5050.jpg" width="100%" alt="EDM integrators at equal calls">
+
+**On Flow Matching HC3, HC2 and DPM++ 2M are a draw on images** - the integrator matters less than the schedule there.
+
+<img src="abresult/01_anima_integrators_s5050.jpg" width="100%" alt="FM integrators at equal calls">
+
+**At CFG 1 on a distilled model the variants tie** - they move the composition, not the detail.
+
+<img src="abresult/05_krea_cfg1_s5050.jpg" width="100%" alt="Krea 2 at CFG 1">
+
+Not measured here: `hc2_free_corrector` on its own (it is part of HC3), `hc2_space = flow`, SDE, SABER and the Auto node as a whole. Flux.2 Klein was in the plan and dropped out: its INT8 Qwen3-8B text encoder loads as float32 (~32 GB), so generation took hours - a text-encoder problem, not a sampler one.
+
+---
+
 ## How it compares (1.11.0)
 
-No GPU image run backs this section: it is the exact-solution bench (`python tests/bench_analytic.py`, [below](#checked-on-an-exact-problem-1100)) against ComfyUI's own samplers, at equal model calls, on each family's usual schedule. Error to the exact solution of the sampling ODE (lower is better):
+No GPU image run backs this section (for images see [above](#measured-on-images-1111)): it is the exact-solution bench (`python tests/bench_analytic.py`, [below](#checked-on-an-exact-problem-1100)) against ComfyUI's own samplers, at equal model calls, on each family's usual schedule. Error to the exact solution of the sampling ODE (lower is better):
 
 | EDM, Karras | 6 calls | 10 | 16 | 25 |
 |:--|--:|--:|--:|--:|
@@ -173,7 +216,7 @@ This section exists because it is easy for a project like this to accumulate cla
 
 A plausible explanation: HC2 assumes the denoiser varies smoothly in lambda = -log(sigma). The Karras EDM schedule is already close to uniform in lambda, so it does much of that work already. Flow Matching schedules cannot be uniform in lambda — sigma reaches exactly zero, so lambda diverges — which is where an exponential integrator has the most to offer. **This explanation is plausible but not proven**, and it cannot be tested directly on Flow Matching for the same structural reason.
 
-**The selective corrector did not show a consistent measurable gain.** It remains opt-in and off by default. **Adaptive step placement did:** `sigma_adapt=0.10` was the largest single measured gain (+3.3% dynamic range), while the response saturates above 0.20 and higher values can hurt. **That measurement is of the pre-1.8.0 controller, which live telemetry showed was sign-inverted** (it lengthened the step after a high-error step, raised the last non-zero sigma by 10% and produced near-empty steps). 1.8.0 fixes the controller; the fixed version has not yet been compared on images, and the dynamic-range gain may have been the larger final jump rather than better detail.
+**The selective corrector did not show a consistent measurable gain.** It remains opt-in and off by default. **Adaptive step placement did:** `sigma_adapt=0.10` was the largest single measured gain (+3.3% dynamic range), while the response saturates above 0.20 and higher values can hurt. **That measurement is of the pre-1.8.0 controller, which live telemetry showed was sign-inverted** (it lengthened the step after a high-error step, raised the last non-zero sigma by 10% and produced near-empty steps). 1.8.0 fixes the controller. **Measured on images in 1.11.1, the fixed controller lost on both seeds** (Anima, CFG 4: RMSE 0.193 / 0.304 against 0.114 / 0.202 without it), and Lite no longer uses it.
 
 **SABER consistently narrows dynamic range.** It is a deliberate smoothing control with a real cost and is not a default in Lite. Repeated external reports of a SABER memory leak were investigated and rejected as false positives; no leak workaround is applied.
 
@@ -182,7 +225,7 @@ A plausible explanation: HC2 assumes the denoiser varies smoothly in lambda = -l
 ### Not verified
 
 - Cross-enhancer interactions and AB2 extrapolation have not been fully ablated. SABER, SDE, sharpening, and sigma adaptation do have the individual measurements stated here; unlisted combinations remain starting points rather than tuned optima.
-- HC2's third-order mode is mathematically verified on synthetic ODEs but rarely accepted on real trajectories at low step counts, and has not been shown to improve images.
+- HC2's third-order mode is mathematically verified on synthetic ODEs but rarely accepted on real trajectories at low step counts, and has not been shown to improve images. HC3 (1.11.0) was measured on images in 1.11.1: better than Euler and Heun at equal calls on EDM, a tie with HC2 on Flow Matching.
 - Dynamic range is a proxy metric. It tracked visual quality in every comparison where the difference was obvious, and stopped discriminating on subtle ones.
 - GPU image quality is not automatically tested; CPU tests verify numerics, invariants, shape handling, and wrapper equivalence.
 
@@ -326,16 +369,18 @@ Lite calls the same Unified node and the same `sample_ddrk_omega` implementation
 
 | Model family | Fast | Balanced (default) | Best |
 |:--|:--|:--|:--|
-| Flow Matching | HC2 order 2, `sigma_adapt=0` | HC2 order 2, `sigma_adapt=0.10` | HC2 order 2, `sigma_adapt=0.10`, second pass 1.33x |
-| EDM | Euler, `sigma_adapt=0` | Heun, `sigma_adapt=0` | RK4, `sigma_adapt=0` |
+| Flow Matching | HC2 order 2 | HC2 order 2 | HC2 order 2, second pass 1.33x |
+| EDM | HC3 | Heun | RK4 |
+
+`sigma_adapt` is 0 everywhere since 1.11.1 (image A/B above). On Flow Matching the schedule is `ddrk_model_beta` when CFG is 1.5 or more, the model's own schedule below that; on EDM it is Karras.
 
 **Euler is deliberately absent from the Flow Matching row.** HC2 order 2 costs exactly the same one model call per step as Euler, and on the analytic convergence problem it was more accurate at every step count tested - 4x better at 2 steps, 21x at 3, 17x at 8, 41x at 20. There is no step count at which Euler is the better trade on FM, so no quality level offers it.
 
-Because of that, the FM quality dial is **not a speed control** - all three levels cost one model call per step, apart from a single extra bootstrap call at `best`. The speed control is the steps widget. The dial trades numerical aggressiveness.
+Because of that, the FM quality dial is **not a speed control** - all three levels cost one model call per step, apart from the second pass at `best`. The speed control is the steps widget. Since 1.11.1 `fast` and `balanced` are the same on Flow Matching: the only difference between them was `sigma_adapt`, which lost on images.
 
 Since 1.9.0, `best` on FM is `balanced` plus the **second pass** (1.33x upscale, denoise 0.35, about 40% of the base steps and at least 4). It replaced HC2 order 3, which live telemetry showed was accepted on one step in nine and never produced a visible gain. `best` is therefore the one FM quality level that costs more time - about 1.7x in the measurements above.
 
-HC2 is deliberately absent from the EDM row: controlled testing found **no HC2 advantage on EDM**. “Best” identifies the highest-compute preset in this small interface; it is not a claim that every model or step count will produce a visually superior image. The EDM row is inherited from the family defaults and has **not** been compared at equal compute - RK4 spends four model calls per step.
+HC2 is deliberately absent from the EDM row: controlled testing found **no HC2 advantage on EDM**. HC3 is `fast` since 1.11.1: at the same one call per step it was the most accurate one-call method on both seeds of the image A/B, where Euler had been. `balanced` (Heun, 2 calls per step) and `best` (RK4, 4) are the higher-compute rungs, and in the A/B Heun at 40 calls was as close to the RK4 reference as anything measured.
 
 **Character**
 
@@ -354,7 +399,7 @@ On EDM, `sharp` is bit-identical to `neutral` because sharpening is disabled for
 | Scheduler | Family | Notes |
 |:--|:--|:--|
 | `ddrk_auto` | both | EDM: `ddrk_edm_karras`. FM: `ddrk_model` (since 1.8.0; it used to be `ddrk_cosine`). Recommended. |
-| `ddrk_model_beta` | both | ComfyUI's `beta` scheduler (0.6, 0.6) on the model's own sigma table: the model's shift, steps denser at both ends, a much smaller final jump (0.114 vs 0.250 at 10 FM steps). Analytic bench: 1.7-4.3x closer to the data distribution on FM at equal steps. Not yet A/B-tested on images. Falls back loudly to `ddrk_model` above 138 steps. |
+| `ddrk_model_beta` | both | ComfyUI's `beta` scheduler (0.6, 0.6) on the model's own sigma table: the model's shift, steps denser at both ends, a much smaller final jump (0.114 vs 0.250 at 10 FM steps). Analytic bench: 1.7-4.3x closer to the data distribution on FM at equal steps. **Image A/B (1.11.1): 1.5-2.2x closer to the reference on Anima at CFG 4, a tie at CFG 1.** Lite and Auto use it on Flow Matching at CFG >= 1.5. Falls back loudly to `ddrk_model` above 138 steps. |
 | `ddrk_model` | both | The model's own schedule: `comfy.samplers.calculate_sigmas(model_sampling, "simple", steps)`. The shift comes from the model and any `ModelSampling*` node in the graph; `flow_shift` / `auto_flow_shift` are ignored. Falls back loudly to `ddrk_flow_linear` / `ddrk_edm_karras` when no model sampling is available. |
 | `ddrk_cosine` | FM | Cosine decay. Densest at sigma ~1: with a shift on top, the first steps are near-empty and the final jump is large (live Krea 2: 0.37-0.40 to zero at 1 MP). Not used by `ddrk_auto` any more. |
 | `ddrk_beta` | FM | Shaped by `beta_a` / `beta_b`; defaults 2.0 / 1.0 give Karras-like shrinking steps |
@@ -390,7 +435,7 @@ On EDM, `sharp` is bit-identical to `neutral` because sharpening is disabled for
 | `hc2_corrector` | *Experimental.* 0 = off. Otherwise spends a second call on steps whose correction exceeds this fraction of the first-order step. No measurable effect in testing. |
 | `hc2_free_corrector` | *Opt-in, 1.10.0.* Zero-cost corrector (UniPC's UniC idea): the model output HC2 needs for the next step anyway is also used to redo the finished step by interpolation. No extra calls. Analytic bench: 1.1-4x less error on EDM, within a few percent on FM. Not yet validated on images. |
 | `hc2_space` | `ve` (default) or `flow`. `flow` uses the exact Flow Matching parameterisation - lambda = log((1-sigma)/sigma) and a (1-sigma) weight on the correction. Measured as a draw on images; no effect on EDM. |
-| `sigma_adapt` | 0 = off. Moves intermediate sigmas to equalise estimated error; step count, start and terminal zero unchanged. Since 1.8.0: a step with above-average HC2 activity shortens the next step, the last non-zero sigma is never raised, and no adapted step is shorter than half its reference step. The +3.3% measurement predates this fix (see "Measured, and negative"); re-validate before relying on it. |
+| `sigma_adapt` | 0 = off. Moves intermediate sigmas to equalise estimated error; step count, start and terminal zero unchanged. Since 1.8.0: a step with above-average HC2 activity shortens the next step, the last non-zero sigma is never raised, and no adapted step is shorter than half its reference step. The +3.3% measurement predates this fix; the fixed controller lost on images in 1.11.1 (see "Measured, and negative") and no preset uses it. |
 
 ### Second pass (1.9.0)
 
@@ -443,8 +488,8 @@ Starting points, not tuned optima. The simplest start is the Auto node, which ap
 | Parameter | Value |
 |:--|:--|
 | Steps / CFG | Checkpoint-dependent. Distilled: 4-8 / ~1. Base: 20-40 / 1-4. |
-| Scheduler | `ddrk_auto`; `ddrk_model_beta` to try for finer detail |
-| Integrator | `hc3` (or `hc2`) |
+| Scheduler | `ddrk_model_beta` at CFG > 1 (image A/B 1.11.1); `ddrk_auto` at CFG ~1 |
+| Integrator | `hc3` or `hc2` - a tie on images |
 | SDE strength | 0 (it measured as a variation dial, not a quality dial) |
 | Sharpness | 0.10-0.15 |
 | SABER fusion | 0.00-0.15 |
@@ -455,7 +500,7 @@ Starting points, not tuned optima. The simplest start is the Auto node, which ap
 |:--|:--|
 | Steps / CFG | 20-30 / 7-8 base; 4-8 / 1-2 turbo |
 | Scheduler | `ddrk_auto` -> `ddrk_edm_karras`; `ddrk_model` for Turbo/Lightning |
-| Integrator | `hc3`: at equal model calls (19-39) it was 1.3-21x more accurate than Heun on the exact problem, CFG 1 and 6 |
+| Integrator | `hc3`: at equal model calls (19-39) it was 1.3-21x more accurate than Heun on the exact problem, CFG 1 and 6; on images (1.11.1) the closest one-call method on both seeds |
 | `s_churn` | 0, or 5-15 to try |
 | Sharpness | No effect on EDM |
 | SABER fusion | 0 (it narrows dynamic range); 0.20 for a deliberately softer look |
@@ -471,7 +516,7 @@ Starting points, not tuned optima. The simplest start is the Auto node, which ap
 - **`sharpness` does nothing on EDM.** The parameter is shared across families; the feature is not.
 - **HC2 shows no advantage on EDM** at equal compute.
 - **Steps and CFG are never auto-detected, except by the Auto node**, and there they are starting values per model class (the ones model makers and ComfyUI's templates use), not measurements. A finetune or a LoRA - above all a turbo/lightning one, which cannot be seen from the model - can need other values; the `settings` output shows what was chosen, and steps/CFG above 0 override it.
-- **HC3, the free corrector and `ddrk_model_beta` are validated on the exact problem and on tiny real ComfyUI models, not on images.** The Auto node uses HC3 on the schedules already validated on images; `ddrk_model_beta` stays opt-in.
+- **HC3 and `ddrk_model_beta` are validated on images on four checkpoints (1.11.1), not on every family.** Video (Wan), SD3/SD3.5, HiDream, Chroma and Lumina were not in the A/B; there Auto keeps the model's own schedule only at CFG ~1. The free corrector is validated only as part of HC3.
 - **SDE noise depends on batch shape.** `torch.randn_like` draws a whole tensor from one seeded generator stream. Changing batch size or shape changes how that stream is partitioned, so an item sampled alone is not guaranteed the same SDE noise it receives inside a larger/differently shaped batch. This does not affect deterministic runs with SDE/churn/restarts off.
 - **The second pass costs time and VRAM** in proportion to `refine_scale` squared; it is not tested on 20B-class models on 8 GB.
 - **CPU tests do not replace GPU image validation.** The automated suite covers schedules, convergence, stepping, batch isolation, 4D/5D execution, Lite and Auto mappings, bit-exact wrapper equivalence, and end-to-end runs on tiny real SD 1.5 and Flux models. Output-quality claims still require controlled GPU generations.
@@ -493,6 +538,12 @@ Node-level tests replace `comfy.sample.sample_custom` with a stand-in that skips
 ---
 
 ## Changelog
+
+### v1.11.1
+
+- **Image A/B of 1.10-1.11** on Anima, Krea 2, Illustrious and Qwen Image: sheets and numbers in [`abresult/`](abresult/), summary in [Measured on images (1.11.1)](#measured-on-images-1111).
+- **Changed (output changes):** Lite and Auto use `ddrk_model_beta` on Flow Matching at CFG >= 1.5 (Anima, CFG 4: RMSE to the reference 0.075 / 0.091 against 0.114 / 0.202). Lite no longer uses `sigma_adapt` (it lost on images on both seeds); `fast` and `balanced` are therefore the same on Flow Matching. Lite `fast` on EDM is HC3 instead of Euler, at the same cost.
+- Lite at CFG < 1.5, the Unified node and every schedule/integrator path are unchanged.
 
 ### v1.11.0
 
@@ -594,7 +645,7 @@ Node-level tests replace `comfy.sample.sample_custom` with a stand-in that skips
 
 **Production hardening (v1.1-v1.5.2)** — iterative audits and implementation by **Kimi** (Moonshot AI).
 
-**Telemetry, correctness pass and HC2 (v1.6.0), live-telemetry fixes (v1.8.0), GPU A/B bench and second pass (v1.9.0), audit, test suite and exact-solution bench (v1.10.0), HC3 and the Auto node (v1.11.0)** — by **Claude** (Anthropic).
+**Telemetry, correctness pass and HC2 (v1.6.0), live-telemetry fixes (v1.8.0), GPU A/B bench and second pass (v1.9.0), audit, test suite and exact-solution bench (v1.10.0), HC3 and the Auto node (v1.11.0), image A/B of 1.10-1.11 (v1.11.1)** — by **Claude** (Anthropic).
 
 HC2's core follows the exponential-integrator line of work — Lu et al., *DPM-Solver++* (2022) and Zhao et al., *UniPC* (2023). The ancestral noise split follows Karras et al., *Elucidating the Design Space of Diffusion-Based Generative Models* (2022).
 
